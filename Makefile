@@ -29,7 +29,7 @@ check-env:  ## Cross-check templates.json env entries vs $${VAR} references in e
 	for tpl in $(TEMPLATES); do \
 		echo "==> $$tpl"; \
 		stackfile="$$tpl/docker-compose.yml"; \
-		compose_vars=$$(sed 's/\$$\$$//g' $$stackfile | grep -oE '\$$\{[A-Z_]+(:-[^}]*)?\}' | sed 's/\$${//;s/}//;s/:-.*//' | sort -u); \
+		compose_vars=$$(sed 's/\$$\$$//g' $$stackfile | grep -oE '\$$\{[A-Z_][A-Z0-9_]*(:-[^}]*)?\}' | sed 's/\$${//;s/}//;s/:-.*//' | sort -u); \
 		json_vars=$$(jq -r --arg f "$$stackfile" '.templates[] | select(.repository.stackfile == $$f) | .env[].name' templates.json | sort -u); \
 		missing=$$(comm -23 <(echo "$$compose_vars") <(echo "$$json_vars")); \
 		extra=$$(comm -13 <(echo "$$compose_vars") <(echo "$$json_vars")); \

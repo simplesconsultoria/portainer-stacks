@@ -522,6 +522,236 @@
     },
     {
       "type": 2,
+      "title": "Plone (zodb-pgjsonb + Postgres + S3 blobs)",
+      "description": "Plone 6 site with the ZODB in an externally-managed Postgres through zodb-pgjsonb, and large blobs in an S3-compatible bucket (e.g. Cloudflare R2). Volto frontend + Plone backend, no embedded DB, no NFS. Backend scales freely.",
+      "note": "Postgres (15+) and the bucket are NOT part of this stack — provision the database, role, bucket and credentials beforehand. Blobs up to the threshold stay in Postgres, larger ones go to the bucket. The backend image must include zodb-pgjsonb[s3].",
+      "categories": ["cms", "plone"],
+      "platform": "linux",
+      "logo": "https://raw.githubusercontent.com/simplesconsultoria/portainer-stacks/main/plone-pgjsonb/logo.png",
+      "repository": {
+        "url": "https://github.com/simplesconsultoria/portainer-stacks",
+        "stackfile": "plone-pgjsonb/docker-compose.yml"
+      },
+      "env": [
+        {
+          "name": "STACK_NAME",
+          "label": "Stack name (must match the field above)",
+          "description": "Type the same value you used in the stack 'Name' field at the top of this page. Used for internal Swarm DNS (${STACK_NAME}_backend)."
+        },
+        {
+          "name": "STACK_PREFIX",
+          "label": "Traefik resource prefix",
+          "description": "Short, unique prefix used in Traefik service/middleware/router names (e.g. 'acme-prod')."
+        },
+        {
+          "name": "STACK_ENV",
+          "label": "Target environment",
+          "description": "Swarm placement constraint: nodes must have node.labels.env == this value.",
+          "select": [
+            {"text": "staging", "value": "staging"},
+            {"text": "production", "value": "production"}
+          ]
+        },
+        {
+          "name": "SITE_ID",
+          "label": "Plone site id",
+          "description": "Plone site path segment (e.g. 'Plone'). Used by Volto's API path and the backend VHM rewrites.",
+          "default": "Plone"
+        },
+        {
+          "name": "DEPLOY_HOSTNAME",
+          "label": "Public hostname",
+          "description": "Hostname routed by Traefik (e.g. site.example.com). Must already resolve to the cluster."
+        },
+        {
+          "name": "IMAGE_FRONTEND",
+          "label": "Frontend image",
+          "description": "Volto image (e.g. plone/plone-frontend or a per-tenant build)."
+        },
+        {
+          "name": "IMAGE_FRONTEND_TAG",
+          "label": "Frontend image tag",
+          "description": "Pinned tag. Avoid 'latest' in production.",
+          "default": "latest"
+        },
+        {
+          "name": "FRONTEND_ENTRYPOINT",
+          "label": "Frontend launcher binary",
+          "description": "Launcher the frontend wrapper exec's, as 'exec <FRONTEND_ENTRYPOINT> <FRONTEND_COMMAND>', after sourcing /run/configs/frontend.env. The Volto image ships no entrypoint script, so it defaults to 'pnpm'. Override for a non-pnpm launcher (e.g. 'node') or to call a custom entrypoint script.",
+          "default": "pnpm"
+        },
+        {
+          "name": "FRONTEND_COMMAND",
+          "label": "Frontend launch command",
+          "description": "Args passed to the launcher, as 'exec <FRONTEND_ENTRYPOINT> <FRONTEND_COMMAND>'. With the default 'pnpm' launcher this is a pnpm script; 'start:prod' serves the production SSR build. Override for images whose script differs.",
+          "default": "start:prod"
+        },
+        {
+          "name": "FRONTEND_HEALTHCHECK_TEST",
+          "label": "Frontend healthcheck test",
+          "description": "Compose healthcheck.test for the frontend, as a CMD-SHELL string. The default 'true' is the shell builtin that always exits 0, so the task reports healthy immediately and overrides any probe baked into the image. Set this to a real probe (e.g. 'curl -fsS http://localhost:3000/') only if your image's CMD is known to bind quickly enough that a real check won't stall rolling updates.",
+          "default": "true"
+        },
+        {
+          "name": "IMAGE_BACKEND",
+          "label": "Backend image",
+          "description": "Plone backend image. Must include zodb-pgjsonb with its s3 extra, and an entrypoint that selects the zodb-pgjsonb configuration (Plone server images do)."
+        },
+        {
+          "name": "IMAGE_BACKEND_TAG",
+          "label": "Backend image tag",
+          "description": "Pinned tag. Avoid 'latest' in production.",
+          "default": "latest"
+        },
+        {
+          "name": "BACKEND_COMMAND",
+          "label": "Backend launch command",
+          "description": "Command passed to the backend image's /app/docker-entrypoint.sh after the env-config wrapper sources /run/configs/backend.env. Default 'start' fires the upstream Plone backend launch path. Override only for images whose CMD differs from upstream.",
+          "default": "start"
+        },
+        {
+          "name": "DB_HOST",
+          "label": "Postgres host",
+          "description": "Hostname or IP of the externally-managed Postgres instance (15+), reachable from Swarm app nodes, or a service on the databases network (e.g. postgres_postgres)."
+        },
+        {
+          "name": "DB_PORT",
+          "label": "Postgres port",
+          "description": "Postgres port.",
+          "default": "5432"
+        },
+        {
+          "name": "DB_NAME",
+          "label": "Postgres database",
+          "description": "Postgres database name used in the zodb-pgjsonb DSN (dbname=${DB_NAME})."
+        },
+        {
+          "name": "DB_USERNAME",
+          "label": "Postgres role/user",
+          "description": "Postgres role used to connect (user=${DB_USERNAME}). Often the same as ${DB_NAME}, but separated to support managed Postgres setups where the role and database names differ."
+        },
+        {
+          "name": "DB_PASSWORD",
+          "label": "Postgres password",
+          "description": "Password for the ${DB_USERNAME} role. Secret — never paste it into a default value."
+        },
+        {
+          "name": "S3_ENDPOINT_URL",
+          "label": "S3 endpoint URL",
+          "description": "S3 API endpoint of the blob bucket, with its scheme (for Cloudflare R2: https://<account id>.r2.cloudflarestorage.com, without the bucket)."
+        },
+        {
+          "name": "S3_BUCKET_NAME",
+          "label": "S3 bucket",
+          "description": "Bucket that holds the blobs above the threshold. Must exist before deploying."
+        },
+        {
+          "name": "S3_ACCESS_KEY",
+          "label": "S3 access key id",
+          "description": "Access key id with object read/write on the bucket. Secret — never paste it into a default value."
+        },
+        {
+          "name": "S3_SECRET_KEY",
+          "label": "S3 secret access key",
+          "description": "Secret access key for S3_ACCESS_KEY. Secret — never paste it into a default value."
+        },
+        {
+          "name": "S3_REGION",
+          "label": "S3 region",
+          "description": "Bucket region. Cloudflare R2 uses 'auto'.",
+          "default": "auto"
+        },
+        {
+          "name": "S3_PREFIX",
+          "label": "S3 key prefix",
+          "description": "Optional key prefix inside the bucket, to share one bucket between sites. Empty for a bucket per site."
+        },
+        {
+          "name": "S3_BLOB_THRESHOLD",
+          "label": "Blob size threshold",
+          "description": "Blobs up to this size stay in Postgres (and in its dumps); larger ones go to the bucket. '0' sends every blob to the bucket.",
+          "default": "100KB"
+        },
+        {
+          "name": "S3_BLOB_CACHE_SIZE",
+          "label": "Blob cache size",
+          "description": "Size of each backend container's local cache of bucket blobs (/data/blobcache).",
+          "default": "1GB"
+        },
+        {
+          "name": "STACK_FRONTEND_REPLICAS",
+          "label": "Frontend replicas",
+          "description": "Number of Volto replicas.",
+          "default": "1"
+        },
+        {
+          "name": "STACK_FRONTEND_TYPE",
+          "label": "Frontend node type",
+          "description": "Swarm placement constraint: node.labels.type for the frontend.",
+          "select": [
+            {"text": "App", "value": "app"},
+            {"text": "Data", "value": "data"}
+          ],
+          "default": "app"
+        },
+        {
+          "name": "STACK_BACKEND_REPLICAS",
+          "label": "Backend replicas",
+          "description": "Number of Plone backend replicas. zodb-pgjsonb supports concurrent clients — scale as needed.",
+          "default": "1"
+        },
+        {
+          "name": "STACK_BACKEND_TYPE",
+          "label": "Backend node type",
+          "description": "Swarm placement constraint: node.labels.type for the backend.",
+          "select": [
+            {"text": "App", "value": "app"},
+            {"text": "Data", "value": "data"}
+          ],
+          "default": "app"
+        },
+        {
+          "name": "CERTRESOLVER",
+          "label": "Traefik cert resolver",
+          "description": "Name of the Traefik certificate resolver to use.",
+          "select": [
+            {"text": "Let's Encrypt TLS", "value": "le-tls"},
+            {"text": "Cloudflare", "value": "le-cloudflare"}
+          ],
+          "default": "le-cloudflare"
+        },
+        {
+          "name": "FRONTEND_MIDDLEWARES",
+          "label": "Frontend middlewares",
+          "description": "Comma-separated Traefik middlewares for the frontend route. Add 'mw-<STACK_PREFIX>-auth' to gate the public site behind basic auth.",
+          "default": "gzip"
+        },
+        {
+          "name": "BASIC_AUTH_USER",
+          "label": "Basic auth user",
+          "description": "Username for the stack-wide auth middleware (always applied to /ClassicUI; opt-in for the frontend via FRONTEND_MIDDLEWARES)."
+        },
+        {
+          "name": "BASIC_AUTH_PASSWORD_HASH",
+          "label": "Basic auth password hash",
+          "description": "htpasswd-style hash. Never the plaintext password."
+        },
+        {
+          "name": "BACKEND_ENV_VERSION",
+          "label": "Backend env config version",
+          "description": "Version suffix of the Swarm config providing extra env vars to the backend (mounted at /run/configs/backend.env and sourced before launch). The compose mounts ${STACK_PREFIX}_backend_env_${BACKEND_ENV_VERSION} — the config object must already exist in the cluster. Bump to roll new values.",
+          "default": "v0"
+        },
+        {
+          "name": "FRONTEND_ENV_VERSION",
+          "label": "Frontend env config version",
+          "description": "Version suffix of the Swarm config providing extra env vars to the frontend (mounted at /run/configs/frontend.env and sourced before launch). The compose mounts ${STACK_PREFIX}_frontend_env_${FRONTEND_ENV_VERSION} — the config object must already exist in the cluster. Bump to roll new values.",
+          "default": "v0"
+        }
+      ]
+    },
+    {
+      "type": 2,
       "title": "Swarm Cronjob",
       "description": "Single-replica controller (crazymax/swarm-cronjob) that schedules cron-like jobs on Swarm services via labels on the target services. Deploy one per Swarm cluster.",
       "note": "Pinned to a manager node (needs the Docker socket). The compose hard-codes replicas: 1 — two parallel controllers would double-fire every job.",

@@ -1,0 +1,171 @@
+---
+services:
+
+  frontend:
+    image: ${IMAGE_FRONTEND}:${IMAGE_FRONTEND_TAG:-latest}
+    # The frontend (Volto) image ships no entrypoint script, so the
+    # wrapper sources the Swarm config and then exec's the launcher
+    # `${FRONTEND_ENTRYPOINT:-pnpm}` with the start command from
+    # `command:` — `pnpm start:prod` by default (defining `entrypoint:`
+    # clears any image CMD, so we set it explicitly; `start:prod` serves
+    # the production SSR build). Override `FRONTEND_COMMAND` for a
+    # different pnpm script, or `FRONTEND_ENTRYPOINT` for a non-pnpm
+    # launcher (e.g. `node`).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'set -a; [ -f /run/configs/frontend.env ] && . /run/configs/frontend.env; set +a; exec ${FRONTEND_ENTRYPOINT:-pnpm} "$$@"'
+      - sh-wrapper
+    command: ${FRONTEND_COMMAND:-start:prod}
+    # Override any HEALTHCHECK baked into the image with an always-pass
+    # probe. Some Volto images ship a healthcheck that probes a port/path
+    # the wrapper doesn't expose during boot, which keeps the container
+    # `unhealthy` indefinitely and stalls rolling updates with
+    # order: start-first. The Swarm router keys off task state (running
+    # and not exited), not on Docker healthcheck status, so an always-pass
+    # probe is functionally equivalent to disabling. (We can't truly
+    # disable via env — Compose's disable form needs the list ["NONE"],
+    # and a string-substituted "NONE" normalizes to ["CMD-SHELL", "NONE"]
+    # which always *fails*.) Opt in to a real probe by overriding
+    # `FRONTEND_HEALTHCHECK_TEST` per-stack with a CMD-SHELL string.
+    healthcheck:
+      # Quote the interpolation so the default `true` lands as the YAML
+      # string "true" (Compose then wraps it as CMD-SHELL true → exit 0).
+      # Without the quotes, YAML parses unquoted `true` as a boolean and
+      # Compose/Portainer rejects the stack with "healthcheck.test must
+      # be a string".
+      test: "${FRONTEND_HEALTHCHECK_TEST:-true}"
+    environment:
+      RAZZLE_INTERNAL_API_PATH: http://${STACK_NAME}_backend:8080/${SITE_ID}
+      RAZZLE_API_PATH: https://${DEPLOY_HOSTNAME}
+    networks:
+      - public
+    configs:
+      - source: frontend_env
+        target: /run/configs/frontend.env
+    deploy:
+      replicas: ${STACK_FRONTEND_REPLICAS:-1}
+      placement:
+        constraints:
+          - node.labels.type == ${STACK_FRONTEND_TYPE:-app}
+          - node.labels.env == ${STACK_ENV}
+      update_config:
+        parallelism: 1
+        delay: 5s
+        order: start-first
+      labels:
+        - traefik.enable=true
+        - traefik.docker.network=public
+        - traefik.constraint-label=public
+        # Service
+        - traefik.http.services.svc-${STACK_PREFIX}-frontend.loadbalancer.server.port=3000
+        # Middlewares
+        ## Basic Authentication (stack-wide; reuse via mw-${STACK_PREFIX}-auth)
+        - traefik.http.middlewares.mw-${STACK_PREFIX}-auth.basicauth.removeheader=true
+        - traefik.http.middlewares.mw-${STACK_PREFIX}-auth.basicauth.users=${BASIC_AUTH_USER}:${BASIC_AUTH_PASSWORD_HASH}
+        # Routers
+        ## External /
+        - traefik.http.routers.rt-${STACK_PREFIX}-frontend.rule=Host(`${DEPLOY_HOSTNAME}`)
+        - traefik.http.routers.rt-${STACK_PREFIX}-frontend.entrypoints=https
+        - traefik.http.routers.rt-${STACK_PREFIX}-frontend.tls=true
+        - traefik.http.routers.rt-${STACK_PREFIX}-frontend.tls.certresolver=${CERTRESOLVER:-le-cloudflare}
+        - traefik.http.routers.rt-${STACK_PREFIX}-frontend.service=svc-${STACK_PREFIX}-frontend
+        - traefik.http.routers.rt-${STACK_PREFIX}-frontend.middlewares=${FRONTEND_MIDDLEWARES:-gzip}
+
+  backend:
+    image: ${IMAGE_BACKEND}:${IMAGE_BACKEND_TAG:-latest}
+    # The wrapper sources the Swarm config, then exec's the image's
+    # native ENTRYPOINT (`/app/docker-entrypoint.sh`) so its init logic
+    # runs unchanged — the entrypoint's `if [ "$1" = "start" ]` branch
+    # still fires because we re-pass the original CMD via `command:`
+    # (defining `entrypoint:` resets CMD, so we put it back explicitly).
+    # Override `BACKEND_COMMAND` only for images whose CMD differs from
+    # upstream Plone's `start`.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'set -a; [ -f /run/configs/backend.env ] && . /run/configs/backend.env; set +a; exec /app/docker-entrypoint.sh "$$@"'
+      - sh-wrapper
+    command: ${BACKEND_COMMAND:-start}
+    # The image's entrypoint picks its zodb-pgjsonb zope.conf when
+    # ZODB_PGJSONB_DSN is set, and the S3-blobs variant when
+    # ZODB_PGJSONB_S3BLOBS_ENABLED is "true" and the endpoint, bucket and
+    # both keys are set (it exits with an error if one is missing). Other
+    # ZODB_PGJSONB_* or PLONE_* tunables go in the backend Swarm config.
+    environment:
+      ZODB_PGJSONB_DSN: "dbname='${DB_NAME}' user='${DB_USERNAME}' host='${DB_HOST}' password='${DB_PASSWORD}' port='${DB_PORT:-5432}'"
+      ZODB_PGJSONB_S3BLOBS_ENABLED: "true"
+      # An endpoint URL with an explicit https:// scheme uses TLS.
+      ZODB_PGJSONB_S3BLOBS_ENDPOINT_URL: "${S3_ENDPOINT_URL}"
+      ZODB_PGJSONB_S3BLOBS_BUCKET_NAME: "${S3_BUCKET_NAME}"
+      ZODB_PGJSONB_S3BLOBS_ACCESS_KEY: "${S3_ACCESS_KEY}"
+      ZODB_PGJSONB_S3BLOBS_SECRET_KEY: "${S3_SECRET_KEY}"
+      # Cloudflare R2 expects the region `auto`.
+      ZODB_PGJSONB_S3BLOBS_REGION: "${S3_REGION:-auto}"
+      ZODB_PGJSONB_S3BLOBS_PREFIX: "${S3_PREFIX:-}"
+      # Blobs up to this size stay in PostgreSQL; larger ones go to the bucket.
+      ZODB_PGJSONB_S3BLOBS_THRESHOLD: "${S3_BLOB_THRESHOLD:-100KB}"
+      # Local cache of bucket blobs, per container (/data/blobcache).
+      ZODB_PGJSONB_S3BLOBS_CACHE_SIZE: "${S3_BLOB_CACHE_SIZE:-1GB}"
+    networks:
+      - public
+      # Shared with the cluster's database servers, so DB_HOST can be a
+      # service on it (e.g. postgres_postgres). Traefik keeps routing over
+      # `public` (traefik.docker.network below).
+      - databases
+    configs:
+      - source: backend_env
+        target: /run/configs/backend.env
+    deploy:
+      replicas: ${STACK_BACKEND_REPLICAS:-1}
+      placement:
+        constraints:
+          - node.labels.type == ${STACK_BACKEND_TYPE:-app}
+          - node.labels.env == ${STACK_ENV}
+      update_config:
+        parallelism: 1
+        delay: 5s
+        order: start-first
+      labels:
+        - traefik.enable=true
+        - traefik.docker.network=public
+        - traefik.constraint-label=public
+        # Services
+        - traefik.http.services.svc-${STACK_PREFIX}-backend.loadbalancer.server.port=8080
+
+        # Middlewares
+        ## VHM rewrite /++api++/
+        - "traefik.http.middlewares.mw-${STACK_PREFIX}-backend-vhm-api.replacepathregex.regex=^/\\+\\+api\\+\\+($$|/.*)"
+        - "traefik.http.middlewares.mw-${STACK_PREFIX}-backend-vhm-api.replacepathregex.replacement=/VirtualHostBase/https/${DEPLOY_HOSTNAME}/${SITE_ID}/++api++/VirtualHostRoot$$1"
+
+        ## VHM rewrite /ClassicUI/
+        - "traefik.http.middlewares.mw-${STACK_PREFIX}-backend-vhm-classic.replacepathregex.regex=^/ClassicUI($$|/.*)"
+        - "traefik.http.middlewares.mw-${STACK_PREFIX}-backend-vhm-classic.replacepathregex.replacement=/VirtualHostBase/https/${DEPLOY_HOSTNAME}/${SITE_ID}/VirtualHostRoot/_vh_ClassicUI$$1"
+
+        # Routes
+        ## /++api++
+        - traefik.http.routers.rt-${STACK_PREFIX}-backend-api.rule=Host(`${DEPLOY_HOSTNAME}`) && PathPrefix(`/++api++`)
+        - traefik.http.routers.rt-${STACK_PREFIX}-backend-api.entrypoints=https
+        - traefik.http.routers.rt-${STACK_PREFIX}-backend-api.tls=true
+        - traefik.http.routers.rt-${STACK_PREFIX}-backend-api.service=svc-${STACK_PREFIX}-backend
+        - traefik.http.routers.rt-${STACK_PREFIX}-backend-api.middlewares=gzip,mw-${STACK_PREFIX}-backend-vhm-api
+        ## /ClassicUI
+        - traefik.http.routers.rt-${STACK_PREFIX}-backend-classic.rule=Host(`${DEPLOY_HOSTNAME}`) && PathPrefix(`/ClassicUI`)
+        - traefik.http.routers.rt-${STACK_PREFIX}-backend-classic.entrypoints=https
+        - traefik.http.routers.rt-${STACK_PREFIX}-backend-classic.tls=true
+        - traefik.http.routers.rt-${STACK_PREFIX}-backend-classic.service=svc-${STACK_PREFIX}-backend
+        - traefik.http.routers.rt-${STACK_PREFIX}-backend-classic.middlewares=gzip,mw-${STACK_PREFIX}-auth,mw-${STACK_PREFIX}-backend-vhm-classic
+
+networks:
+  public:
+    external: true
+  databases:
+    external: true
+
+configs:
+  backend_env:
+    external: true
+    name: ${STACK_PREFIX}_backend_env_${BACKEND_ENV_VERSION:-v0}
+  frontend_env:
+    external: true
+    name: ${STACK_PREFIX}_frontend_env_${FRONTEND_ENV_VERSION:-v0}
